@@ -1,6 +1,7 @@
 import { db } from "../../database/connection.js";
 import { SemestersRepository } from "../semesters/repository.js";
 import { GradesRepository } from "./repository.js";
+import { sseBus } from "../../utils/sse-bus.js";
 import type {
   CreateGradeComponentPayload,
   RecordGradePayload
@@ -24,6 +25,8 @@ export class GradesService {
       const semestersRepo = new SemestersRepository();
       await semestersRepo.recalculateGpa(semId);
     }
+    sseBus.emit("grades:changed");
+    sseBus.emit("semesters:changed");
     return component;
   }
 
@@ -59,6 +62,8 @@ export class GradesService {
       const semestersRepo = new SemestersRepository();
       await semestersRepo.recalculateGpa(semId);
     }
+    sseBus.emit("grades:changed");
+    sseBus.emit("semesters:changed");
     return component;
   }
 
@@ -78,6 +83,8 @@ export class GradesService {
       const semestersRepo = new SemestersRepository();
       await semestersRepo.recalculateGpa(semId);
     }
+    sseBus.emit("grades:changed");
+    sseBus.emit("semesters:changed");
     return grade;
   }
 

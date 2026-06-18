@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { apiClient } from "@/services/api-client";
+import { useDataCache } from "@/store/data-cache";
 import { 
   Plus, 
   Trash2, 
@@ -79,6 +80,10 @@ interface CgpaFeasibility {
 export function GradesPage() {
   const [activeTab, setActiveTab] = useState<"history" | "predictor" | "simulator" | "planner">("history");
   
+  // Use semesters from shared cache — updates automatically via SSE when GPA changes
+  const cachedSemesters = useDataCache((s) => s.semesters);
+  const fetchCachedSemesters = useDataCache((s) => s.fetchSemesters);
+
   // Data lists
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -115,11 +120,21 @@ export function GradesPage() {
   const [obtainedMarksInput, setObtainedMarksInput] = useState("");
 
   // Grade Predictor Target Grade State
-  const [targetGradeGoal, setTargetGradeGoal] = useState<number>(60); // Target percentage (default to A)
+  const [targetGradeGoal, setTargetGradeGoal] = useState<number>(60);
   const [targetLetterGrade, setTargetLetterGrade] = useState<string>("A");
 
   // Simulator what-if grades
   const [simulatedGrades, setSimulatedGrades] = useState<Record<string, number>>({});
+
+  // Sync semesters from shared cache (which updates via SSE on GPA changes)
+  useEffect(() => {
+    if (cachedSemesters.length > 0) {
+      setSemesters(cachedSemesters);
+      if (!selectedSemesterId) {
+        setSelectedSemesterId(cachedSemesters[0].id);
+      }
+    }
+  }, [cachedSemesters, selectedSemesterId]);
 
   useEffect(() => {
     fetchSemesters();
@@ -159,7 +174,6 @@ export function GradesPage() {
       console.error("Error fetching semesters:", err);
     }
   }
-
   async function fetchSubjects(semId: string) {
     try {
       const response = await apiClient.get<Subject[]>(`/subjects?semesterId=${semId}`);
@@ -302,18 +316,43 @@ export function GradesPage() {
   async function handleRecordGrade(e: React.FormEvent) {
     e.preventDefault();
     if (!recordingGradeCompId) return;
+
+    const marks = Number(obtainedMarksInput);
+    const compId = recordingGradeCompId;
+
+    // 1. Optimistically update local subjectSummary state immediately
+    setSubjectSummary((prev) => {
+      if (!prev) return prev;
+      const updatedComponents = prev.components.map((c) =>
+        c.id === compId ? { ...c, obtained_marks: marks } : c
+      );
+      // Recalculate percentage client-side
+      let totalWeight = 0;
+      let earned = 0;
+      for (const c of updatedComponents) {
+        if (c.obtained_marks !== null) {
+          totalWeight += c.weight_percentage;
+          earned += (c.obtained_marks / c.max_marks) * c.weight_percentage;
+        }
+      }
+      const pct = totalWeight > 0 ? Number(((earned / totalWeight) * 100).toFixed(2)) : null;
+      return { ...prev, components: updatedComponents, calculated_percentage: pct, total_weight_submitted: totalWeight };
+    });
+
+    // 2. Close modal immediately — feels instant
+    setRecordingGradeCompId(null);
+    setObtainedMarksInput("");
+
     try {
       await apiClient.post("/grades/record", {
-        component_id: recordingGradeCompId,
-        obtained_marks: Number(obtainedMarksInput)
+        component_id: compId,
+        obtained_marks: marks
       });
-      if (selectedSubjectId) {
-        fetchSubjectSummary(selectedSubjectId);
-      }
-      setRecordingGradeCompId(null);
-      setObtainedMarksInput("");
+      // SSE will push semesters:changed → shared cache re-fetches → SGPA sidebar updates
     } catch (err: any) {
       alert(err.response?.data?.message || "Could not record marks");
+      // Revert by re-fetching
+      if (selectedSubjectId) fetchSubjectSummary(selectedSubjectId);
     }
   }
 
@@ -722,7 +761,7 @@ export function GradesPage() {
                           onClick={() => setSelectedSubjectId(sub.id)}
                           className="flex items-center gap-2"
                         >
-                          <span className="h-2 w-2 rounded-full animate-pulse" style={{ backgroundColor: sub.color }} />
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: sub.color }} />
                           {sub.name} ({sub.course_code})
                         </button>
                         <button

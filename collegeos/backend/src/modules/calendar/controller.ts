@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { CalendarService } from "./service.js";
 import { createCalendarEventSchema, updateCalendarEventSchema } from "./validator.js";
+import { sseBus } from "../../utils/sse-bus.js";
 
 const service = new CalendarService();
 
@@ -20,6 +21,7 @@ export async function createEventController(req: Request, res: Response) {
   }
   try {
     const event = await service.createEvent(parseResult.data);
+    sseBus.emit("calendar:changed");
     res.status(201).json(event);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -63,6 +65,7 @@ export async function deleteEventController(req: Request, res: Response) {
       res.status(404).json({ message: "Event not found" });
       return;
     }
+    sseBus.emit("calendar:changed");
     res.status(200).json(event);
   } catch (error: any) {
     res.status(500).json({ message: error.message });

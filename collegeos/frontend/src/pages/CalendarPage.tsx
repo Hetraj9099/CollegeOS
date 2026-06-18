@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import FullCalendar from "@fullcalendar/react";
 import dayGridPlugin from "@fullcalendar/daygrid";
 import { apiClient } from "@/services/api-client";
+import { useDataCache } from "@/store/data-cache";
 import { 
   Plus, 
   X, 
@@ -27,7 +28,7 @@ interface CalendarEvent {
 }
 
 export function CalendarPage() {
-  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const { events, eventsLoading, fetchEvents, addEventOptimistic, removeEventOptimistic } = useDataCache();
   const [isAddingEvent, setIsAddingEvent] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
 
@@ -40,47 +41,45 @@ export function CalendarPage() {
 
   useEffect(() => {
     fetchEvents();
-  }, []);
-
-  async function fetchEvents() {
-    try {
-      const response = await apiClient.get<CalendarEvent[]>("/calendar");
-      setEvents(response.data);
-    } catch (err) {
-      console.error("Error fetching calendar events:", err);
-    }
-  }
+  }, [fetchEvents]);
 
   async function handleCreateEvent(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim() || !startTime || !endTime) return;
-    
-    try {
-      const payload = {
-        title: title.trim(),
-        description: description.trim() || undefined,
-        start_time: new Date(startTime).toISOString(),
-        end_time: new Date(endTime).toISOString(),
-        event_type: eventType
-      };
 
-      await apiClient.post("/calendar", payload);
-      fetchEvents();
-      setIsAddingEvent(false);
-      resetForm();
+    const payload = {
+      title: title.trim(),
+      description: description.trim() || undefined,
+      start_time: new Date(startTime).toISOString(),
+      end_time: new Date(endTime).toISOString(),
+      event_type: eventType
+    };
+
+    // 1. Optimistically close modal and reset form immediately
+    setIsAddingEvent(false);
+    resetForm();
+
+    try {
+      const { data } = await apiClient.post<CalendarEvent>("/calendar", payload);
+      // Append the real event (with server-generated id) to the cache
+      addEventOptimistic(data);
     } catch (err) {
       console.error("Error creating calendar event:", err);
+      // Revert by re-fetching
+      void fetchEvents();
     }
   }
 
   async function handleDeleteEvent(id: string) {
     if (!confirm("Are you sure you want to delete this event?")) return;
+    // Optimistically remove
+    removeEventOptimistic(id);
+    setSelectedEvent(null);
     try {
       await apiClient.delete(`/calendar/${id}`);
-      setEvents(events.filter(e => e.id !== id));
-      setSelectedEvent(null);
     } catch (err) {
       console.error("Error deleting calendar event:", err);
+      void fetchEvents();
     }
   }
 

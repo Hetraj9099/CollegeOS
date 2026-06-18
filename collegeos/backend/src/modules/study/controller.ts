@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { StudyService } from "./service.js";
 import { startStudySessionSchema, stopStudySessionSchema, createStudySessionSchema } from "./validator.js";
+import { sseBus } from "../../utils/sse-bus.js";
 
 const service = new StudyService();
 
@@ -31,6 +32,7 @@ export async function stopSessionController(req: Request, res: Response) {
   }
   try {
     const session = await service.stopSession(parseResult.data);
+    sseBus.emit("study:changed");
     res.status(200).json(session);
   } catch (error: any) {
     res.status(400).json({ message: error.message });

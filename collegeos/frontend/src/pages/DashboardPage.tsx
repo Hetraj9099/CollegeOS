@@ -1,18 +1,20 @@
 import { useState, useEffect } from "react";
 import { apiClient } from "@/services/api-client";
 import { Link } from "react-router-dom";
+import { useDataCache } from "@/store/data-cache";
+import { SkeletonCard } from "@/components/ui/Skeleton";
 import { 
+  Timer,
+  AlertTriangle,
+  ChevronRight,
+  TrendingUp,
+  Award,
   Plus, 
   Calendar as CalendarIcon, 
   CheckSquare, 
   Flame, 
   Clock, 
-  GraduationCap,
-  Timer,
-  AlertTriangle,
-  ChevronRight,
-  TrendingUp,
-  Award
+  GraduationCap
 } from "lucide-react";
 
 interface CgpaGoal {
@@ -59,10 +61,14 @@ interface AnalyticsData {
 }
 
 export function DashboardPage() {
+  // Read from shared cache — pre-fetched by AppShell, updated via SSE
+  const semesters = useDataCache((s) => s.semesters);
+  const tasks = useDataCache((s) => s.tasks);
+  const events = useDataCache((s) => s.events);
+  const semestersLoading = useDataCache((s) => s.semestersLoading);
+  const tasksLoading = useDataCache((s) => s.tasksLoading);
+
   const [goal, setGoal] = useState<CgpaGoal | null>(null);
-  const [semesters, setSemesters] = useState<Semester[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [streak, setStreak] = useState<StreakSummary | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
 
@@ -73,20 +79,12 @@ export function DashboardPage() {
   async function fetchDashboardData() {
     try {
       const tzOffset = new Date().getTimezoneOffset();
-      
-      const [cgpaRes, semRes, taskRes, calRes, streakRes, analyticsRes] = await Promise.all([
+      const [cgpaRes, streakRes, analyticsRes] = await Promise.all([
         apiClient.get<CgpaFeasibility>("/cgpa"),
-        apiClient.get<Semester[]>("/semesters"),
-        apiClient.get<Task[]>("/tasks"),
-        apiClient.get<CalendarEvent[]>("/calendar"),
         apiClient.get<StreakSummary>(`/study/streak?tzOffset=${tzOffset}`),
         apiClient.get<AnalyticsData>(`/analytics?tzOffset=${tzOffset}`)
       ]);
-
       setGoal(cgpaRes.data.goal);
-      setSemesters(semRes.data);
-      setTasks(taskRes.data);
-      setEvents(calRes.data);
       setStreak(streakRes.data);
       setAnalytics(analyticsRes.data);
     } catch (err) {
@@ -142,8 +140,12 @@ export function DashboardPage() {
       {/* Grid: Primary KPI Widgets */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         
+        {semestersLoading && streak === null ? (
+          // Show skeletons while data loads
+          Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)
+        ) : (<>
         {/* Streak */}
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 backdrop-blur-md flex items-center justify-between">
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 flex items-center justify-between">
           <div className="space-y-1">
             <span className="text-[10px] text-zinc-500 uppercase tracking-wider block">Study Streak</span>
             <span className="text-xl font-bold text-zinc-100">{streak?.current_streak ?? 0} days</span>
@@ -154,7 +156,7 @@ export function DashboardPage() {
         </div>
 
         {/* Today's Tasks */}
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 backdrop-blur-md flex items-center justify-between">
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 flex items-center justify-between">
           <div className="space-y-1">
             <span className="text-[10px] text-zinc-500 uppercase tracking-wider block">Today's Tasks</span>
             <span className="text-xl font-bold text-zinc-100">{todayTasks.length} pending</span>
@@ -165,7 +167,7 @@ export function DashboardPage() {
         </div>
 
         {/* Study Hours */}
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 backdrop-blur-md flex items-center justify-between">
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 flex items-center justify-between">
           <div className="space-y-1">
             <span className="text-[10px] text-zinc-500 uppercase tracking-wider block">Study Hours</span>
             <span className="text-xl font-bold text-zinc-100">{studyHours}h {studyMins}m</span>
@@ -176,7 +178,7 @@ export function DashboardPage() {
         </div>
 
         {/* GPA status */}
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 backdrop-blur-md flex items-center justify-between">
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 flex items-center justify-between">
           <div className="space-y-1">
             <span className="text-[10px] text-zinc-500 uppercase tracking-wider block">Target CGPA</span>
             <span className="text-xl font-bold text-zinc-100">
@@ -190,6 +192,7 @@ export function DashboardPage() {
             <GraduationCap size={20} />
           </div>
         </div>
+        </>)}
       </div>
 
       {/* Columns details */}

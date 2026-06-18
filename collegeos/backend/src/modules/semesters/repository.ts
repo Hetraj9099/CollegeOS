@@ -3,12 +3,8 @@ import type { Semester, CreateSemesterPayload } from "./types.js";
 
 export class SemestersRepository {
   async list() {
-    // Recalculate GPA for all semesters to keep DB fresh
-    const semestersResult = await db.query<{ id: string }>("SELECT id FROM semesters");
-    for (const sem of semestersResult.rows) {
-      await this.recalculateGpa(sem.id);
-    }
-
+    // GPA is recalculated eagerly after every mutation (grade record, subject add/delete).
+    // No need to recalculate on every read — just return the stored values.
     const result = await db.query<Semester>(
       "SELECT * FROM semesters ORDER BY semester_number ASC"
     );

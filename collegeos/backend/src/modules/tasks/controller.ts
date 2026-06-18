@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { TasksService } from "./service.js";
 import { createTaskListSchema, createTaskSchema, updateTaskSchema } from "./validator.js";
+import { sseBus } from "../../utils/sse-bus.js";
 
 const service = new TasksService();
 
@@ -18,6 +19,7 @@ export async function createListController(req: Request, res: Response) {
   }
   try {
     const list = await service.createList(parseResult.data);
+    sseBus.emit("tasks:changed");
     res.status(201).json(list);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -32,6 +34,7 @@ export async function deleteListController(req: Request, res: Response) {
       res.status(404).json({ message: "Task list not found" });
       return;
     }
+    sseBus.emit("tasks:changed");
     res.status(200).json(list);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -70,6 +73,7 @@ export async function createTaskController(req: Request, res: Response) {
   }
   try {
     const task = await service.createTask(parseResult.data);
+    sseBus.emit("tasks:changed");
     res.status(201).json(task);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -89,6 +93,7 @@ export async function updateTaskController(req: Request, res: Response) {
       res.status(404).json({ message: "Task not found" });
       return;
     }
+    sseBus.emit("tasks:changed");
     res.status(200).json(task);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -103,6 +108,7 @@ export async function deleteTaskController(req: Request, res: Response) {
       res.status(404).json({ message: "Task not found" });
       return;
     }
+    sseBus.emit("tasks:changed");
     res.status(200).json(task);
   } catch (error: any) {
     res.status(500).json({ message: error.message });

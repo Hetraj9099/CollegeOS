@@ -1,5 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { apiClient } from "@/services/api-client";
+import { useDataCache } from "@/store/data-cache";
+import { useDebounce } from "@/hooks/useDebounce";
+import { SkeletonRow } from "@/components/ui/Skeleton";
+import type { Task } from "@/store/data-cache";
 import { 
   Plus, 
   Trash2, 
@@ -8,7 +12,6 @@ import {
   ListTodo, 
   FolderPlus, 
   Calendar as CalendarIcon, 
-  AlertTriangle,
   CheckCircle,
   X,
   ChevronDown
@@ -33,36 +36,40 @@ interface Semester {
   semester_number: number;
 }
 
-interface Task {
-  id: string;
-  list_id: string;
-  subject_id: string | null;
-  title: string;
-  description: string | null;
-  priority: "LOW" | "MEDIUM" | "HIGH";
-  status: "TODO" | "IN_PROGRESS" | "DONE";
-  due_date: string | null;
-  completed: boolean;
-  completed_at: string | null;
-}
-
 export function TasksPage() {
+  const {
+    tasks,
+    tasksLoading,
+    fetchTasks,
+    updateTaskOptimistic,
+    addTaskOptimistic,
+    replaceTaskOptimistic,
+    removeTaskOptimistic
+  } = useDataCache();
+
   const [lists, setLists] = useState<TaskList[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [semesters, setSemesters] = useState<Semester[]>([]);
+
   // Selection
   const [selectedListId, setSelectedListId] = useState<string>("all");
-  
+
   // Filter & Search
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<string>("created_desc");
-  
+
+  // Debounce search — fires fetch only 300ms after typing stops
+  const debouncedSearch = useDebounce(searchQuery, 300);
+
+  // Track current fetch params so SSE re-fetches use the same filters
+  const currentParamsRef = useRef<object>({});
+
   // Modals / Inputs
   const [isAddingList, setIsAddingList] = useState(false);
   const [newListName, setNewListName] = useState("");
   const [newListColor, setNewListColor] = useState("#38bdf8");
-  
+
   const [isAddingTask, setIsAddingTask] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [newTaskDesc, setNewTaskDesc] = useState("");
@@ -72,35 +79,39 @@ export function TasksPage() {
   const [newTaskTargetListId, setNewTaskTargetListId] = useState("");
   const [newTaskSubjectId, setNewTaskSubjectId] = useState("");
 
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [semesters, setSemesters] = useState<Semester[]>([]);
-
   const [editingTask, setEditingTask] = useState<Task | null>(null);
 
-  // Load Lists & Tasks
+  // Load lists, subjects, semesters once
   useEffect(() => {
     fetchLists();
-    fetchSubjects();
-    fetchSemesters();
+    fetchSubjectsLocal();
+    fetchSemestersLocal();
   }, []);
 
+  // Re-fetch tasks when filters change (with debounced search)
   useEffect(() => {
-    fetchTasks();
-  }, [selectedListId, searchQuery, statusFilter, sortBy]);
+    const params: Record<string, string> = {};
+    if (selectedListId !== "all") params.list_id = selectedListId;
+    if (statusFilter !== "all") params.status = statusFilter;
+    if (debouncedSearch.trim()) params.q = debouncedSearch.trim();
+    if (sortBy) params.sortBy = sortBy;
+    currentParamsRef.current = params;
+    void fetchTasks(params);
+  }, [selectedListId, debouncedSearch, statusFilter, sortBy, fetchTasks]);
 
   async function fetchLists() {
     try {
       const response = await apiClient.get<TaskList[]>("/tasks/lists");
       setLists(response.data);
-      if (response.data.length > 0 && !newTaskTargetListId) {
-        setNewTaskTargetListId(response.data[0].id);
+      if (response.data.length > 0) {
+        setNewTaskTargetListId((prev) => prev || response.data[0].id);
       }
     } catch (err) {
       console.error("Error fetching task lists:", err);
     }
   }
 
-  async function fetchSubjects() {
+  async function fetchSubjectsLocal() {
     try {
       const response = await apiClient.get<Subject[]>("/subjects");
       setSubjects(response.data);
@@ -109,7 +120,7 @@ export function TasksPage() {
     }
   }
 
-  async function fetchSemesters() {
+  async function fetchSemestersLocal() {
     try {
       const response = await apiClient.get<Semester[]>("/semesters");
       setSemesters(response.data);
@@ -118,29 +129,8 @@ export function TasksPage() {
     }
   }
 
-  async function fetchTasks() {
-    try {
-      const params: any = {};
-      if (selectedListId !== "all") {
-        params.list_id = selectedListId;
-      }
-      if (statusFilter !== "all") {
-        params.status = statusFilter;
-      }
-      if (searchQuery.trim() !== "") {
-        params.q = searchQuery;
-      }
-      if (sortBy) {
-        params.sortBy = sortBy;
-      }
-      const response = await apiClient.get<Task[]>("/tasks", { params });
-      setTasks(response.data);
-    } catch (err) {
-      console.error("Error fetching tasks:", err);
-    }
-  }
+  // ─── List Actions ──────────────────────────────────────────────────────────
 
-  // Handle List Actions
   async function handleCreateList(e: React.FormEvent) {
     e.preventDefault();
     if (!newListName.trim()) return;
@@ -152,9 +142,7 @@ export function TasksPage() {
       setLists([...lists, response.data]);
       setNewListName("");
       setIsAddingList(false);
-      if (!newTaskTargetListId) {
-        setNewTaskTargetListId(response.data.id);
-      }
+      if (!newTaskTargetListId) setNewTaskTargetListId(response.data.id);
     } catch (err) {
       console.error("Error creating task list:", err);
     }
@@ -164,12 +152,10 @@ export function TasksPage() {
     if (!confirm("Are you sure you want to delete this list and all its tasks?")) return;
     try {
       await apiClient.delete(`/tasks/lists/${id}`);
-      setLists(lists.filter(l => l.id !== id));
-      if (selectedListId === id) {
-        setSelectedListId("all");
-      }
+      setLists(lists.filter((l) => l.id !== id));
+      if (selectedListId === id) setSelectedListId("all");
       if (newTaskTargetListId === id) {
-        const remaining = lists.filter(l => l.id !== id);
+        const remaining = lists.filter((l) => l.id !== id);
         setNewTaskTargetListId(remaining.length > 0 ? remaining[0].id : "");
       }
     } catch (err) {
@@ -177,48 +163,88 @@ export function TasksPage() {
     }
   }
 
-  // Handle Task Actions
-  async function handleCreateTask(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newTaskTitle.trim() || !newTaskTargetListId) return;
+  // ─── Task Actions (Optimistic) ─────────────────────────────────────────────
+
+  async function handleToggleComplete(task: Task) {
+    const nextCompleted = !task.completed;
+
+    // 1. Update UI instantly
+    updateTaskOptimistic(task.id, {
+      completed: nextCompleted,
+      status: nextCompleted ? "DONE" : task.status === "DONE" ? "IN_PROGRESS" : task.status
+    });
+
     try {
-      const payload = {
-        list_id: newTaskTargetListId,
-        subject_id: newTaskSubjectId || null,
-        title: newTaskTitle.trim(),
-        description: newTaskDesc.trim() || undefined,
-        priority: newTaskPriority,
-        status: newTaskStatus,
-        due_date: newTaskDueDate ? new Date(newTaskDueDate).toISOString() : null
-      };
-      await apiClient.post("/tasks", payload);
-      fetchTasks();
-      // Reset
-      setNewTaskTitle("");
-      setNewTaskDesc("");
-      setNewTaskPriority("MEDIUM");
-      setNewTaskDueDate("");
-      setNewTaskStatus("TODO");
-      setNewTaskSubjectId("");
-      setIsAddingTask(false);
+      await apiClient.put(`/tasks/${task.id}`, { completed: nextCompleted });
+      // SSE will handle cross-tab sync — no refetch needed
     } catch (err) {
-      console.error("Error creating task:", err);
+      // Revert on failure
+      console.error("Error toggling task:", err);
+      updateTaskOptimistic(task.id, {
+        completed: task.completed,
+        status: task.status
+      });
     }
   }
 
-  async function handleToggleComplete(task: Task) {
+  async function handleCreateTask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newTaskTitle.trim() || !newTaskTargetListId) return;
+
+    const payload = {
+      list_id: newTaskTargetListId,
+      subject_id: newTaskSubjectId || null,
+      title: newTaskTitle.trim(),
+      description: newTaskDesc.trim() || undefined,
+      priority: newTaskPriority,
+      status: newTaskStatus,
+      due_date: newTaskDueDate ? new Date(newTaskDueDate).toISOString() : null
+    };
+
+    // 1. Optimistically add to list
+    const tempId = `temp-${Date.now()}`;
+    const optimisticTask: Task = {
+      id: tempId,
+      list_id: newTaskTargetListId,
+      subject_id: newTaskSubjectId || null,
+      title: newTaskTitle.trim(),
+      description: newTaskDesc.trim() || null,
+      priority: newTaskPriority,
+      status: newTaskStatus,
+      due_date: newTaskDueDate ? new Date(newTaskDueDate).toISOString() : null,
+      completed: false,
+      completed_at: null
+    };
+    addTaskOptimistic(optimisticTask);
+
+    // 2. Close modal immediately
+    setIsAddingTask(false);
+    setNewTaskTitle("");
+    setNewTaskDesc("");
+    setNewTaskPriority("MEDIUM");
+    setNewTaskDueDate("");
+    setNewTaskStatus("TODO");
+    setNewTaskSubjectId("");
+
     try {
-      const nextCompleted = !task.completed;
-      await apiClient.put(`/tasks/${task.id}`, { completed: nextCompleted });
-      fetchTasks();
-    } catch (err) {
-      console.error("Error toggling task completion:", err);
+      const response = await apiClient.post<Task>("/tasks", payload);
+      replaceTaskOptimistic(tempId, response.data);
+    } catch (err: any) {
+      console.error("Error creating task:", err);
+      removeTaskOptimistic(tempId);
+      alert(err.response?.data?.message || "Could not create task");
     }
   }
 
   async function handleUpdateTask(e: React.FormEvent) {
     e.preventDefault();
     if (!editingTask || !editingTask.title.trim()) return;
+
+    const snapshot = editingTask;
+    // Optimistically update
+    updateTaskOptimistic(editingTask.id, editingTask);
+    setEditingTask(null);
+
     try {
       const payload = {
         list_id: editingTask.list_id,
@@ -230,30 +256,34 @@ export function TasksPage() {
         due_date: editingTask.due_date ? new Date(editingTask.due_date).toISOString() : null
       };
       await apiClient.put(`/tasks/${editingTask.id}`, payload);
-      setEditingTask(null);
-      fetchTasks();
     } catch (err) {
       console.error("Error updating task:", err);
+      updateTaskOptimistic(snapshot.id, snapshot);
     }
   }
 
   async function handleDeleteTask(id: string) {
     if (!confirm("Are you sure you want to delete this task?")) return;
+    // Optimistically remove
+    removeTaskOptimistic(id);
+    if (editingTask?.id === id) setEditingTask(null);
     try {
       await apiClient.delete(`/tasks/${id}`);
-      setTasks(tasks.filter(t => t.id !== id));
-      if (editingTask?.id === id) setEditingTask(null);
     } catch (err) {
       console.error("Error deleting task:", err);
+      // Revert by re-fetching
+      void fetchTasks(currentParamsRef.current as any);
     }
   }
 
-  // Derive latest semester subjects
-  const latestSemester = semesters.reduce((latest, curr) =>
-    !latest || curr.semester_number > latest.semester_number ? curr : latest
-  , null as Semester | null);
+  // ─── Derived ──────────────────────────────────────────────────────────────
+
+  const latestSemester = semesters.reduce(
+    (latest, curr) => (!latest || curr.semester_number > latest.semester_number ? curr : latest),
+    null as Semester | null
+  );
   const filteredSubjects = latestSemester
-    ? subjects.filter(s => s.semester_id === latestSemester.id)
+    ? subjects.filter((s) => s.semester_id === latestSemester.id)
     : subjects;
 
   const getPriorityBadgeColor = (p: string) => {
@@ -274,9 +304,9 @@ export function TasksPage() {
 
   return (
     <div className="flex h-[calc(100vh-6rem)] flex-col gap-6 md:flex-row">
-      
+
       {/* Sidebar: Lists panel */}
-      <div className="w-full shrink-0 md:w-64 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4 backdrop-blur-md flex flex-col justify-between">
+      <div className="w-full shrink-0 md:w-64 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4 flex flex-col justify-between">
         <div>
           <div className="flex items-center justify-between mb-4 px-2">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-2">
@@ -301,6 +331,7 @@ export function TasksPage() {
                 placeholder="List Name..."
                 className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-1.5 text-xs text-zinc-50 outline-none focus:border-sky-500"
                 required
+                autoFocus
               />
               <div className="flex items-center justify-between">
                 <div className="flex gap-1.5">
@@ -345,7 +376,7 @@ export function TasksPage() {
               All Tasks
               <span className="ml-auto text-xs text-zinc-500">{tasks.length}</span>
             </button>
-            
+
             {lists.map((l) => (
               <div
                 key={l.id}
@@ -385,7 +416,7 @@ export function TasksPage() {
 
       {/* Main Grid Content */}
       <div className="flex-1 flex flex-col gap-4">
-        
+
         {/* Search, Filter, and Sort Toolbar */}
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900/20 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1">
@@ -402,7 +433,6 @@ export function TasksPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Status Filter */}
             <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-1.5">
               <Filter size={14} className="text-zinc-500 mr-2" />
               <select
@@ -417,7 +447,6 @@ export function TasksPage() {
               </select>
             </div>
 
-            {/* Sort Filter */}
             <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-1.5">
               <ChevronDown size={14} className="text-zinc-500 mr-2" />
               <select
@@ -436,15 +465,22 @@ export function TasksPage() {
 
         {/* Tasks List */}
         <div className="flex-1 overflow-y-auto space-y-2 max-h-[calc(100vh-14rem)] pr-2">
-          {tasks.length === 0 ? (
+          {tasksLoading && tasks.length === 0 ? (
+            // Loading skeleton
+            <div className="space-y-2">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <SkeletonRow key={i} />
+              ))}
+            </div>
+          ) : tasks.length === 0 ? (
             <div className="h-64 flex flex-col items-center justify-center text-zinc-500 border border-dashed border-zinc-800 rounded-2xl bg-zinc-900/10">
               <ListTodo size={32} className="mb-2 text-zinc-600" />
               <p className="text-sm">No tasks found. Create a task list and add some items!</p>
             </div>
           ) : (
             tasks.map((task) => {
-              const list = lists.find(l => l.id === task.list_id);
-              const subject = subjects.find(s => s.id === task.subject_id);
+              const list = lists.find((l) => l.id === task.list_id);
+              const subject = subjects.find((s) => s.id === task.subject_id);
               return (
                 <div
                   key={task.id}
@@ -453,8 +489,8 @@ export function TasksPage() {
                   <div className="flex items-start gap-4 flex-1 min-w-0">
                     <button
                       onClick={() => handleToggleComplete(task)}
-                      className="mt-1 flex items-center justify-center h-5 w-5 rounded-lg border transition hover:scale-105"
-                      style={{ 
+                      className="mt-1 flex items-center justify-center h-5 w-5 rounded-lg border transition hover:scale-105 active:scale-95"
+                      style={{
                         borderColor: list?.color ?? "#71717a",
                         backgroundColor: task.completed ? (list?.color ?? "#10b981") : "transparent"
                       }}
@@ -526,7 +562,7 @@ export function TasksPage() {
                 <X size={20} />
               </button>
             </div>
-            
+
             <form onSubmit={handleCreateTask} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Task List</label>
@@ -536,7 +572,7 @@ export function TasksPage() {
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                   required
                 >
-                  {lists.map(l => (
+                  {lists.map((l) => (
                     <option key={l.id} value={l.id}>{l.name}</option>
                   ))}
                 </select>
@@ -550,7 +586,7 @@ export function TasksPage() {
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                 >
                   <option value="">None / General Task</option>
-                  {filteredSubjects.map(s => (
+                  {filteredSubjects.map((s) => (
                     <option key={s.id} value={s.id}>{s.name} ({s.course_code})</option>
                   ))}
                 </select>
@@ -565,6 +601,7 @@ export function TasksPage() {
                   placeholder="Review assignment guidelines..."
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                   required
+                  autoFocus
                 />
               </div>
 
@@ -617,7 +654,7 @@ export function TasksPage() {
 
               <button
                 type="submit"
-                className="w-full rounded-xl bg-sky-500 py-3 font-semibold text-zinc-950 hover:bg-sky-400 transition"
+                className="w-full rounded-xl bg-sky-500 py-3 font-semibold text-zinc-950 hover:bg-sky-400 transition active:scale-[0.98]"
               >
                 Create Task
               </button>
@@ -636,17 +673,17 @@ export function TasksPage() {
                 <X size={20} />
               </button>
             </div>
-            
+
             <form onSubmit={handleUpdateTask} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Task List</label>
                 <select
                   value={editingTask.list_id}
-                  onChange={(e) => setEditingTask({...editingTask, list_id: e.target.value})}
+                  onChange={(e) => setEditingTask({ ...editingTask, list_id: e.target.value })}
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                   required
                 >
-                  {lists.map(l => (
+                  {lists.map((l) => (
                     <option key={l.id} value={l.id}>{l.name}</option>
                   ))}
                 </select>
@@ -656,14 +693,14 @@ export function TasksPage() {
                 <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Linked Subject</label>
                 <select
                   value={editingTask.subject_id || ""}
-                  onChange={(e) => setEditingTask({...editingTask, subject_id: e.target.value || null})}
+                  onChange={(e) => setEditingTask({ ...editingTask, subject_id: e.target.value || null })}
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                 >
                   <option value="">None / General Task</option>
                   {(latestSemester
-                    ? subjects.filter(s => s.semester_id === latestSemester.id || s.id === editingTask.subject_id)
+                    ? subjects.filter((s) => s.semester_id === latestSemester.id || s.id === editingTask.subject_id)
                     : subjects
-                  ).map(s => (
+                  ).map((s) => (
                     <option key={s.id} value={s.id}>{s.name} ({s.course_code})</option>
                   ))}
                 </select>
@@ -674,7 +711,7 @@ export function TasksPage() {
                 <input
                   type="text"
                   value={editingTask.title}
-                  onChange={(e) => setEditingTask({...editingTask, title: e.target.value})}
+                  onChange={(e) => setEditingTask({ ...editingTask, title: e.target.value })}
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                   required
                 />
@@ -684,7 +721,7 @@ export function TasksPage() {
                 <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Description</label>
                 <textarea
                   value={editingTask.description || ""}
-                  onChange={(e) => setEditingTask({...editingTask, description: e.target.value})}
+                  onChange={(e) => setEditingTask({ ...editingTask, description: e.target.value })}
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500 min-h-[80px]"
                 />
               </div>
@@ -694,7 +731,7 @@ export function TasksPage() {
                   <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Priority</label>
                   <select
                     value={editingTask.priority}
-                    onChange={(e) => setEditingTask({...editingTask, priority: e.target.value as any})}
+                    onChange={(e) => setEditingTask({ ...editingTask, priority: e.target.value as any })}
                     className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                   >
                     <option value="LOW">Low</option>
@@ -706,7 +743,7 @@ export function TasksPage() {
                   <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Status</label>
                   <select
                     value={editingTask.status}
-                    onChange={(e) => setEditingTask({...editingTask, status: e.target.value as any})}
+                    onChange={(e) => setEditingTask({ ...editingTask, status: e.target.value as any })}
                     className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                   >
                     <option value="TODO">Todo</option>
@@ -721,7 +758,7 @@ export function TasksPage() {
                 <input
                   type="date"
                   value={editingTask.due_date ? editingTask.due_date.split("T")[0] : ""}
-                  onChange={(e) => setEditingTask({...editingTask, due_date: e.target.value || null})}
+                  onChange={(e) => setEditingTask({ ...editingTask, due_date: e.target.value || null })}
                   className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
                 />
               </div>
@@ -736,7 +773,7 @@ export function TasksPage() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 rounded-xl bg-sky-500 py-3 font-semibold text-zinc-950 hover:bg-sky-400 transition"
+                  className="flex-1 rounded-xl bg-sky-500 py-3 font-semibold text-zinc-950 hover:bg-sky-400 transition active:scale-[0.98]"
                 >
                   Save Changes
                 </button>
