@@ -25,6 +25,10 @@ calendarRoutes.put("/:id", (req, res, next) => {
   void updateEventController(req, res).catch(next);
 });
 
+calendarRoutes.patch("/:id", (req, res, next) => {
+  void updateEventController(req, res).catch(next);
+});
+
 calendarRoutes.delete("/:id", (req, res, next) => {
   void deleteEventController(req, res).catch(next);
 });

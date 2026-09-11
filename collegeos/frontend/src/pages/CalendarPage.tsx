@@ -1,19 +1,24 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import FullCalendar from "@fullcalendar/react";
 import dayGridPlugin from "@fullcalendar/daygrid";
+import interactionPlugin from "@fullcalendar/interaction";
 import { apiClient } from "@/services/api-client";
 import { useDataCache } from "@/store/data-cache";
-import { 
-  Plus, 
-  X, 
-  Calendar as CalendarIcon, 
-  FileText, 
-  Trash2, 
-  CheckSquare, 
-  MapPin, 
-  User, 
-  GraduationCap
+import {
+  Plus,
+  X,
+  Calendar as CalendarIcon,
+  Trash2,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+  Clock,
+  AlignLeft,
+  Check,
 } from "lucide-react";
+
+// ─── Types ─────────────────────────────────────────────────────────────────────
 
 interface CalendarEvent {
   id: string;
@@ -27,21 +32,191 @@ interface CalendarEvent {
   completed?: boolean;
 }
 
+type EventType = "EXAM" | "ASSIGNMENT" | "STUDY" | "PERSONAL" | "CLASS" | "TASK";
+
+// ─── Colour palette ────────────────────────────────────────────────────────────
+
+const EVENT_COLORS: Record<EventType, { bg: string; dot: string; label: string }> = {
+  EXAM:       { bg: "#f43f5e", dot: "bg-rose-500",    label: "Exam"            },
+  ASSIGNMENT: { bg: "#a855f7", dot: "bg-purple-500",  label: "Assignment"      },
+  STUDY:      { bg: "#0ea5e9", dot: "bg-sky-500",     label: "Study Session"   },
+  CLASS:      { bg: "#6366f1", dot: "bg-indigo-500",  label: "Class"           },
+  PERSONAL:   { bg: "#71717a", dot: "bg-zinc-500",    label: "Personal"        },
+  TASK:       { bg: "#f59e0b", dot: "bg-amber-500",   label: "Task (due date)" },
+};
+
+function getEventBgColor(type: string, isTask?: boolean, completed?: boolean) {
+  if (isTask) return completed ? "#10b981" : "#f59e0b";
+  return EVENT_COLORS[type as EventType]?.bg ?? "#71717a";
+}
+
+// ─── Mini Month Calendar ────────────────────────────────────────────────────────
+
+const DAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+const MONTHS = [
+  "January","February","March","April","May","June",
+  "July","August","September","October","November","December",
+];
+
+interface MiniCalProps {
+  viewDate: Date;
+  today: Date;
+  onDateClick: (d: Date) => void;
+}
+
+function MiniMonthCalendar({ viewDate, today, onDateClick }: MiniCalProps) {
+  const [miniDate, setMiniDate] = useState(new Date(viewDate.getFullYear(), viewDate.getMonth(), 1));
+
+  useEffect(() => {
+    setMiniDate(new Date(viewDate.getFullYear(), viewDate.getMonth(), 1));
+  }, [viewDate]);
+
+  const prevMonth = () => setMiniDate(d => new Date(d.getFullYear(), d.getMonth() - 1, 1));
+  const nextMonth = () => setMiniDate(d => new Date(d.getFullYear(), d.getMonth() + 1, 1));
+
+  const year = miniDate.getFullYear();
+  const month = miniDate.getMonth();
+  const firstDay = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const cells: (number | null)[] = [
+    ...Array(firstDay).fill(null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+  ];
+  // pad to full weeks
+  while (cells.length % 7 !== 0) cells.push(null);
+
+  const isToday = (day: number) =>
+    day === today.getDate() && month === today.getMonth() && year === today.getFullYear();
+
+  const isViewMonth = month === viewDate.getMonth() && year === viewDate.getFullYear();
+
+  return (
+    <div className="mini-cal">
+      <div className="mini-cal-header">
+        <span className="mini-cal-title">{MONTHS[month]} {year}</span>
+        <div className="mini-cal-nav">
+          <button onClick={prevMonth} className="mini-cal-nav-btn"><ChevronLeft size={14} /></button>
+          <button onClick={nextMonth} className="mini-cal-nav-btn"><ChevronRight size={14} /></button>
+        </div>
+      </div>
+      <div className="mini-cal-grid">
+        {DAYS.map(d => (
+          <span key={d} className="mini-cal-dow">{d}</span>
+        ))}
+        {cells.map((day, i) =>
+          day === null ? (
+            <span key={`empty-${i}`} />
+          ) : (
+            <button
+              key={`day-${day}`}
+              onClick={() => onDateClick(new Date(year, month, day))}
+              className={`mini-cal-day${isToday(day) ? " mini-cal-today" : ""}${
+                isViewMonth && day === viewDate.getDate() ? " mini-cal-selected" : ""
+              }`}
+            >
+              {day}
+            </button>
+          )
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Main Page ─────────────────────────────────────────────────────────────────
+
 export function CalendarPage() {
   const { events, eventsLoading, fetchEvents, addEventOptimistic, removeEventOptimistic } = useDataCache();
+
+  const calendarRef = useRef<FullCalendar>(null);
+  const today = new Date();
+
+  // Current view date (synced with FullCalendar title navigation)
+  const [viewDate, setViewDate] = useState(today);
+  const [currentView, setCurrentView] = useState<"dayGridMonth" | "dayGridWeek">("dayGridMonth");
+
+  // Visible event-type toggles
+  const [visibleTypes, setVisibleTypes] = useState<Record<EventType, boolean>>({
+    EXAM: true, ASSIGNMENT: true, STUDY: true, CLASS: true, PERSONAL: true, TASK: true,
+  });
+
+  // Modals
   const [isAddingEvent, setIsAddingEvent] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
 
-  // Form states
+  // Form state (create + edit)
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
-  const [eventType, setEventType] = useState<"EXAM" | "ASSIGNMENT" | "STUDY" | "PERSONAL" | "CLASS">("PERSONAL");
+  const [eventType, setEventType] = useState<"EXAM"|"ASSIGNMENT"|"STUDY"|"PERSONAL"|"CLASS">("PERSONAL");
 
-  useEffect(() => {
-    fetchEvents();
-  }, [fetchEvents]);
+  useEffect(() => { fetchEvents(); }, [fetchEvents]);
+
+  // ─── FullCalendar navigation helpers ──────────────────────────────────────
+
+  const goToDate = useCallback((d: Date) => {
+    calendarRef.current?.getApi().gotoDate(d);
+    setViewDate(d);
+  }, []);
+
+  const goToday = () => { calendarRef.current?.getApi().today(); setViewDate(new Date()); };
+  const goPrev  = () => {
+    calendarRef.current?.getApi().prev();
+    const d = calendarRef.current?.getApi().getDate();
+    if (d) setViewDate(d);
+  };
+  const goNext  = () => {
+    calendarRef.current?.getApi().next();
+    const d = calendarRef.current?.getApi().getDate();
+    if (d) setViewDate(d);
+  };
+
+  const switchView = (v: "dayGridMonth" | "dayGridWeek") => {
+    calendarRef.current?.getApi().changeView(v);
+    setCurrentView(v);
+  };
+
+  // ─── Event filtering ───────────────────────────────────────────────────────
+
+  const fcEvents = events
+    .filter(e => {
+      const key: EventType = e.is_task ? "TASK" : e.event_type;
+      return visibleTypes[key];
+    })
+    .map(e => ({
+      id: e.id,
+      title: e.title,
+      start: e.start_time,
+      end: e.end_time,
+      backgroundColor: getEventBgColor(e.event_type, e.is_task, e.completed),
+      borderColor: "transparent",
+      extendedProps: e,
+    }));
+
+  // ─── Upcoming events (next 5, from today) ────────────────────────────────
+
+  const upcomingEvents = events
+    .filter(e => new Date(e.start_time) >= today)
+    .slice(0, 5);
+
+  // ─── Create event ─────────────────────────────────────────────────────────
+
+  function openCreateModal(defaultStart?: string) {
+    resetForm();
+    if (defaultStart) {
+      const d = new Date(defaultStart);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const fmt = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T09:00`;
+      setStartTime(fmt);
+      const end = new Date(d);
+      end.setHours(10);
+      setEndTime(`${end.getFullYear()}-${pad(end.getMonth()+1)}-${pad(end.getDate())}T10:00`);
+    }
+    setIsAddingEvent(true);
+  }
 
   async function handleCreateEvent(e: React.FormEvent) {
     e.preventDefault();
@@ -52,27 +227,25 @@ export function CalendarPage() {
       description: description.trim() || undefined,
       start_time: new Date(startTime).toISOString(),
       end_time: new Date(endTime).toISOString(),
-      event_type: eventType
+      event_type: eventType,
     };
 
-    // 1. Optimistically close modal and reset form immediately
     setIsAddingEvent(false);
     resetForm();
 
     try {
       const { data } = await apiClient.post<CalendarEvent>("/calendar", payload);
-      // Append the real event (with server-generated id) to the cache
       addEventOptimistic(data);
     } catch (err) {
       console.error("Error creating calendar event:", err);
-      // Revert by re-fetching
       void fetchEvents();
     }
   }
 
+  // ─── Delete event ─────────────────────────────────────────────────────────
+
   async function handleDeleteEvent(id: string) {
     if (!confirm("Are you sure you want to delete this event?")) return;
-    // Optimistically remove
     removeEventOptimistic(id);
     setSelectedEvent(null);
     try {
@@ -83,244 +256,397 @@ export function CalendarPage() {
     }
   }
 
-  function resetForm() {
-    setTitle("");
-    setDescription("");
-    setStartTime("");
-    setEndTime("");
-    setEventType("PERSONAL");
+  // ─── Edit event ───────────────────────────────────────────────────────────
+
+  function openEditMode(ev: CalendarEvent) {
+    setTitle(ev.title);
+    setDescription(ev.description ?? "");
+    const fmt = (iso: string) => iso.slice(0, 16);
+    setStartTime(fmt(ev.start_time));
+    setEndTime(fmt(ev.end_time));
+    setEventType(ev.event_type);
+    setIsEditing(true);
   }
 
-  const getEventBgColor = (type: string, isTask?: boolean, completed?: boolean) => {
-    if (isTask) {
-      return completed ? "#10b981" : "#f59e0b";
-    }
-    switch (type) {
-      case "EXAM": return "#f43f5e"; // Rose
-      case "ASSIGNMENT": return "#a855f7"; // Purple
-      case "STUDY": return "#0ea5e9"; // Sky
-      case "CLASS": return "#6366f1"; // Indigo
-      default: return "#71717a"; // Zinc
-    }
-  };
+  async function handleUpdateEvent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedEvent || !title.trim() || !startTime || !endTime) return;
 
-  // Convert API events to FullCalendar event format
-  const fcEvents = events.map(e => ({
-    id: e.id,
-    title: e.title,
-    start: e.start_time,
-    end: e.end_time,
-    backgroundColor: getEventBgColor(e.event_type, e.is_task, e.completed),
-    borderColor: "transparent",
-    extendedProps: e
-  }));
+    const payload = {
+      title: title.trim(),
+      description: description.trim() || null,
+      start_time: new Date(startTime).toISOString(),
+      end_time: new Date(endTime).toISOString(),
+      event_type: eventType,
+    };
 
-  const handleEventClick = (info: any) => {
-    setSelectedEvent(info.event.extendedProps);
-  };
+    const prevEvent = selectedEvent;
+    // Optimistic update
+    const updated: CalendarEvent = {
+      ...selectedEvent,
+      title: payload.title,
+      description: payload.description,
+      start_time: payload.start_time,
+      end_time: payload.end_time,
+      event_type: payload.event_type,
+    };
+    setSelectedEvent(null);
+    setIsEditing(false);
+    resetForm();
+
+    // Update in cache optimistically
+    removeEventOptimistic(prevEvent.id);
+    addEventOptimistic(updated);
+
+    try {
+      await apiClient.patch(`/calendar/${prevEvent.id}`, payload);
+    } catch (err) {
+      console.error("Error updating calendar event:", err);
+      void fetchEvents();
+    }
+  }
+
+  function resetForm() {
+    setTitle(""); setDescription(""); setStartTime(""); setEndTime(""); setEventType("PERSONAL");
+  }
+
+  function toggleType(t: EventType) {
+    setVisibleTypes(prev => ({ ...prev, [t]: !prev[t] }));
+  }
+
+  // ─── Month title ──────────────────────────────────────────────────────────
+
+  const monthTitle = viewDate.toLocaleString("default", { month: "long", year: "numeric" });
+
+  // ─── Render ───────────────────────────────────────────────────────────────
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Calendar</h1>
-          <p className="text-sm text-zinc-400 mt-1">Manage academic schedules, exams, and personal events.</p>
-        </div>
+    <div className="cal-root">
+      {/* ── Left Sidebar ─────────────────────────────────────────── */}
+      <aside className="cal-sidebar">
+        {/* Create button */}
         <button
-          onClick={() => setIsAddingEvent(true)}
-          className="flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 font-semibold text-zinc-950 hover:bg-sky-400 transition"
+          onClick={() => openCreateModal()}
+          className="cal-create-btn"
         >
-          <Plus size={18} /> Schedule Event
+          <Plus size={18} strokeWidth={2.5} />
+          <span>Create</span>
         </button>
-      </div>
 
-      {/* Calendar Grid card */}
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 backdrop-blur-md">
-        <div className="fc-dark-theme-wrapper">
+        {/* Mini month navigator */}
+        <MiniMonthCalendar
+          viewDate={viewDate}
+          today={today}
+          onDateClick={goToDate}
+        />
+
+        {/* My Calendars legend */}
+        <div className="cal-sidebar-section">
+          <p className="cal-sidebar-heading">My Calendars</p>
+          {(Object.keys(EVENT_COLORS) as EventType[]).map(type => (
+            <label key={type} className="cal-legend-item">
+              <span className="relative flex items-center">
+                <input
+                  type="checkbox"
+                  checked={visibleTypes[type]}
+                  onChange={() => toggleType(type)}
+                  className="cal-legend-checkbox"
+                  style={{ accentColor: EVENT_COLORS[type].bg }}
+                />
+                {visibleTypes[type] && (
+                  <Check size={11} className="cal-legend-check-icon" />
+                )}
+              </span>
+              <span className="cal-legend-dot" style={{ background: EVENT_COLORS[type].bg }} />
+              <span className="cal-legend-label">{EVENT_COLORS[type].label}</span>
+            </label>
+          ))}
+        </div>
+
+        {/* Upcoming events */}
+        {upcomingEvents.length > 0 && (
+          <div className="cal-sidebar-section">
+            <p className="cal-sidebar-heading">Upcoming</p>
+            <div className="cal-upcoming-list">
+              {upcomingEvents.map(ev => (
+                <button
+                  key={ev.id}
+                  className="cal-upcoming-item"
+                  onClick={() => setSelectedEvent(ev)}
+                >
+                  <span
+                    className="cal-upcoming-dot"
+                    style={{ background: getEventBgColor(ev.event_type, ev.is_task, ev.completed) }}
+                  />
+                  <div className="cal-upcoming-info">
+                    <p className="cal-upcoming-title">{ev.title}</p>
+                    <p className="cal-upcoming-time">
+                      {new Date(ev.start_time).toLocaleDateString("en-IN", { month: "short", day: "numeric" })}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* ── Main Area ────────────────────────────────────────────── */}
+      <main className="cal-main">
+        {/* Top toolbar */}
+        <div className="cal-toolbar">
+          <div className="cal-toolbar-left">
+            <button onClick={goToday} className="cal-today-btn">Today</button>
+            <div className="cal-nav-btns">
+              <button onClick={goPrev} className="cal-nav-btn"><ChevronLeft size={18} /></button>
+              <button onClick={goNext} className="cal-nav-btn"><ChevronRight size={18} /></button>
+            </div>
+            <h2 className="cal-month-title">{monthTitle}</h2>
+          </div>
+          <div className="cal-toolbar-right">
+            {eventsLoading && (
+              <span className="cal-loading-dot" title="Syncing…" />
+            )}
+            <div className="cal-view-toggle">
+              <button
+                onClick={() => switchView("dayGridMonth")}
+                className={`cal-view-btn${currentView === "dayGridMonth" ? " cal-view-btn-active" : ""}`}
+              >
+                Month
+              </button>
+              <button
+                onClick={() => switchView("dayGridWeek")}
+                className={`cal-view-btn${currentView === "dayGridWeek" ? " cal-view-btn-active" : ""}`}
+              >
+                Week
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* FullCalendar grid */}
+        <div className="cal-grid-wrapper fc-dark-theme-wrapper">
           <FullCalendar
-            plugins={[dayGridPlugin]}
+            ref={calendarRef}
+            plugins={[dayGridPlugin, interactionPlugin]}
             initialView="dayGridMonth"
-            headerToolbar={{
-              left: "prev,next today",
-              center: "title",
-              right: "dayGridMonth,dayGridWeek"
-            }}
+            headerToolbar={false}
             events={fcEvents}
-            eventClick={handleEventClick}
-            height="auto"
-            aspectRatio={1.5}
-            eventTimeFormat={{
-              hour: "2-digit",
-              minute: "2-digit",
-              meridiem: false,
-              hour12: false
-            }}
+            eventClick={(info) => setSelectedEvent(info.event.extendedProps as CalendarEvent)}
+            dateClick={(info) => openCreateModal(info.dateStr)}
+            height="100%"
+            eventTimeFormat={{ hour: "2-digit", minute: "2-digit", meridiem: false, hour12: false }}
+            datesSet={(info) => setViewDate(info.view.currentStart)}
           />
         </div>
-      </div>
+      </main>
 
-      {/* Color Guide Legend */}
-      <div className="flex flex-wrap items-center gap-4 px-4 py-3 bg-zinc-900/20 border border-zinc-800 rounded-xl">
-        <span className="text-xs text-zinc-500 font-medium uppercase tracking-wider">Legend:</span>
-        <div className="flex items-center gap-1.5 text-xs text-zinc-300">
-          <span className="h-3 w-3 rounded bg-rose-500" /> Exam
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-zinc-300">
-          <span className="h-3 w-3 rounded bg-purple-500" /> Assignment
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-zinc-300">
-          <span className="h-3 w-3 rounded bg-sky-500" /> Study Session
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-zinc-300">
-          <span className="h-3 w-3 rounded bg-indigo-500" /> Class
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-zinc-300">
-          <span className="h-3 w-3 rounded bg-zinc-500" /> Personal
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-zinc-300">
-          <span className="h-3 w-3 rounded bg-amber-500" /> Pending Task
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-zinc-300">
-          <span className="h-3 w-3 rounded bg-emerald-500" /> Completed Task
-        </div>
-      </div>
-
-      {/* MODAL: ADD EVENT */}
+      {/* ── MODAL: CREATE EVENT ──────────────────────────────────── */}
       {isAddingEvent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-zinc-50 flex items-center gap-2">
-                <CalendarIcon size={18} className="text-sky-400" /> Schedule Calendar Event
+        <div className="cal-modal-backdrop" onClick={() => setIsAddingEvent(false)}>
+          <div className="cal-modal" onClick={e => e.stopPropagation()}>
+            <div className="cal-modal-header">
+              <h3 className="cal-modal-title">
+                <CalendarIcon size={18} className="text-sky-400" />
+                New Event
               </h3>
-              <button onClick={() => setIsAddingEvent(false)} className="text-zinc-400 hover:text-zinc-200">
+              <button onClick={() => setIsAddingEvent(false)} className="cal-modal-close">
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleCreateEvent} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Event Title</label>
+            <form onSubmit={handleCreateEvent} className="cal-form">
+              <div className="cal-form-field">
+                <label className="cal-form-label">Event Title</label>
                 <input
                   type="text"
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="CS101 Mid-Sem Exam"
-                  className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
+                  onChange={e => setTitle(e.target.value)}
+                  placeholder="e.g. CS101 Mid-Sem Exam"
+                  className="cal-form-input"
                   required
+                  autoFocus
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Description</label>
+              <div className="cal-form-field">
+                <label className="cal-form-label">Description</label>
                 <textarea
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Details, location or syllabus..."
-                  className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500 min-h-[80px]"
+                  onChange={e => setDescription(e.target.value)}
+                  placeholder="Details, location, syllabus…"
+                  className="cal-form-input cal-form-textarea"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Start Time</label>
-                  <input
-                    type="datetime-local"
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
-                    required
-                  />
+              <div className="cal-form-row">
+                <div className="cal-form-field">
+                  <label className="cal-form-label">Start</label>
+                  <input type="datetime-local" value={startTime} onChange={e => setStartTime(e.target.value)} className="cal-form-input" required />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">End Time</label>
-                  <input
-                    type="datetime-local"
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
-                    className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
-                    required
-                  />
+                <div className="cal-form-field">
+                  <label className="cal-form-label">End</label>
+                  <input type="datetime-local" value={endTime} onChange={e => setEndTime(e.target.value)} className="cal-form-input" required />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Event Type</label>
-                <select
-                  value={eventType}
-                  onChange={(e) => setEventType(e.target.value as any)}
-                  className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
-                >
-                  <option value="PERSONAL">Personal Event</option>
-                  <option value="CLASS">Class</option>
-                  <option value="STUDY">Study Session</option>
-                  <option value="ASSIGNMENT">Assignment Due</option>
-                  <option value="EXAM">Exam</option>
-                </select>
+              <div className="cal-form-field">
+                <label className="cal-form-label">Type</label>
+                <div className="cal-type-grid">
+                  {(["PERSONAL","CLASS","STUDY","ASSIGNMENT","EXAM"] as const).map(t => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setEventType(t)}
+                      className={`cal-type-btn${eventType === t ? " cal-type-btn-active" : ""}`}
+                      style={eventType === t ? { borderColor: EVENT_COLORS[t].bg, color: EVENT_COLORS[t].bg } : {}}
+                    >
+                      <span className="cal-type-dot" style={{ background: EVENT_COLORS[t].bg }} />
+                      {EVENT_COLORS[t].label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <button
-                type="submit"
-                className="w-full rounded-xl bg-sky-500 py-3 font-semibold text-zinc-950 hover:bg-sky-400 transition"
-              >
-                Schedule Event
+              <button type="submit" className="cal-submit-btn">
+                <Plus size={16} /> Schedule Event
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* MODAL: VIEW/EDIT EVENT DETAILS */}
-      {selectedEvent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <span className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md ${
-                selectedEvent.is_task 
-                  ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                  : selectedEvent.event_type === "EXAM"
-                  ? "bg-rose-500/10 text-rose-400 border border-rose-500/20"
-                  : "bg-sky-500/10 text-sky-400 border border-sky-500/20"
-              }`}>
+      {/* ── MODAL: VIEW / EDIT EVENT ─────────────────────────────── */}
+      {selectedEvent && !isEditing && (
+        <div className="cal-modal-backdrop" onClick={() => setSelectedEvent(null)}>
+          <div className="cal-modal" onClick={e => e.stopPropagation()}>
+            <div className="cal-modal-header">
+              <span
+                className="cal-event-type-badge"
+                style={{ background: `${getEventBgColor(selectedEvent.event_type, selectedEvent.is_task, selectedEvent.completed)}22`, color: getEventBgColor(selectedEvent.event_type, selectedEvent.is_task, selectedEvent.completed) }}
+              >
                 {selectedEvent.is_task ? "TASK" : selectedEvent.event_type}
               </span>
-              <button onClick={() => setSelectedEvent(null)} className="text-zinc-400 hover:text-zinc-200">
-                <X size={20} />
-              </button>
+              <div className="flex items-center gap-2">
+                {!selectedEvent.is_task && (
+                  <button onClick={() => openEditMode(selectedEvent)} className="cal-modal-action-btn" title="Edit">
+                    <Edit3 size={16} />
+                  </button>
+                )}
+                <button onClick={() => setSelectedEvent(null)} className="cal-modal-close">
+                  <X size={20} />
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-3">
-              <h3 className="text-xl font-bold text-zinc-50">{selectedEvent.title}</h3>
-              
-              <div className="flex items-center gap-2 text-xs text-zinc-400">
-                <CalendarIcon size={14} />
+            <div className="cal-event-detail-body">
+              <h3 className="cal-event-detail-title">{selectedEvent.title}</h3>
+
+              <div className="cal-event-detail-row">
+                <Clock size={14} className="shrink-0 text-zinc-500" />
                 <span>
-                  {new Date(selectedEvent.start_time).toLocaleString()} - {new Date(selectedEvent.end_time).toLocaleString()}
+                  {new Date(selectedEvent.start_time).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+                  {" – "}
+                  {new Date(selectedEvent.end_time).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
                 </span>
               </div>
 
               {selectedEvent.description && (
-                <div className="rounded-xl bg-zinc-950 p-3 border border-zinc-800 text-sm text-zinc-300">
+                <div className="cal-event-detail-row">
+                  <AlignLeft size={14} className="shrink-0 text-zinc-500" />
                   <p className="whitespace-pre-wrap">{selectedEvent.description}</p>
                 </div>
               )}
 
               {selectedEvent.is_task ? (
-                <div className="flex items-center gap-2 p-3 bg-zinc-950 border border-zinc-800 rounded-xl text-xs text-zinc-400">
-                  <CheckSquare size={14} className="text-amber-400" />
-                  <span>This event represents a task. Complete or edit it in the Tasks dashboard.</span>
+                <div className="cal-task-note">
+                  <CheckSquare size={14} className="text-amber-400 shrink-0" />
+                  <span>This is a task due date. Edit it from the Tasks page.</span>
                 </div>
               ) : (
-                <div className="pt-2 flex justify-end">
+                <div className="cal-event-detail-actions">
+                  <button
+                    onClick={() => openEditMode(selectedEvent)}
+                    className="cal-edit-btn"
+                  >
+                    <Edit3 size={14} /> Edit Event
+                  </button>
                   <button
                     onClick={() => handleDeleteEvent(selectedEvent.id)}
-                    className="flex items-center gap-1.5 text-xs text-rose-400 hover:text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2 transition"
+                    className="cal-delete-btn"
                   >
-                    <Trash2 size={14} /> Delete Event
+                    <Trash2 size={14} /> Delete
                   </button>
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: INLINE EDIT ───────────────────────────────────── */}
+      {selectedEvent && isEditing && (
+        <div className="cal-modal-backdrop" onClick={() => { setIsEditing(false); setSelectedEvent(null); }}>
+          <div className="cal-modal" onClick={e => e.stopPropagation()}>
+            <div className="cal-modal-header">
+              <h3 className="cal-modal-title">
+                <Edit3 size={18} className="text-sky-400" />
+                Edit Event
+              </h3>
+              <button onClick={() => { setIsEditing(false); setSelectedEvent(null); }} className="cal-modal-close">
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateEvent} className="cal-form">
+              <div className="cal-form-field">
+                <label className="cal-form-label">Event Title</label>
+                <input type="text" value={title} onChange={e => setTitle(e.target.value)} className="cal-form-input" required autoFocus />
+              </div>
+
+              <div className="cal-form-field">
+                <label className="cal-form-label">Description</label>
+                <textarea value={description} onChange={e => setDescription(e.target.value)} className="cal-form-input cal-form-textarea" />
+              </div>
+
+              <div className="cal-form-row">
+                <div className="cal-form-field">
+                  <label className="cal-form-label">Start</label>
+                  <input type="datetime-local" value={startTime} onChange={e => setStartTime(e.target.value)} className="cal-form-input" required />
+                </div>
+                <div className="cal-form-field">
+                  <label className="cal-form-label">End</label>
+                  <input type="datetime-local" value={endTime} onChange={e => setEndTime(e.target.value)} className="cal-form-input" required />
+                </div>
+              </div>
+
+              <div className="cal-form-field">
+                <label className="cal-form-label">Type</label>
+                <div className="cal-type-grid">
+                  {(["PERSONAL","CLASS","STUDY","ASSIGNMENT","EXAM"] as const).map(t => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setEventType(t)}
+                      className={`cal-type-btn${eventType === t ? " cal-type-btn-active" : ""}`}
+                      style={eventType === t ? { borderColor: EVENT_COLORS[t].bg, color: EVENT_COLORS[t].bg } : {}}
+                    >
+                      <span className="cal-type-dot" style={{ background: EVENT_COLORS[t].bg }} />
+                      {EVENT_COLORS[t].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex gap-3">
+                <button type="button" onClick={() => { setIsEditing(false); }} className="cal-cancel-btn">
+                  Cancel
+                </button>
+                <button type="submit" className="cal-submit-btn flex-1">
+                  <Check size={16} /> Save Changes
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
