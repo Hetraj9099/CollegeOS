@@ -12,7 +12,8 @@ export const createTaskSchema = z.object({
   description: z.string().optional(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH"]),
   status: z.enum(["TODO", "IN_PROGRESS", "DONE"]),
-  due_date: z.string().datetime({ offset: true }).nullable().optional()
+  due_date: z.string().datetime({ offset: true }).nullable().optional(),
+  reminder_minutes_before: z.number().int().min(0).max(10080).nullable().optional()
 });
 
 export const updateTaskSchema = z.object({
@@ -23,5 +24,6 @@ export const updateTaskSchema = z.object({
   priority: z.enum(["LOW", "MEDIUM", "HIGH"]).optional(),
   status: z.enum(["TODO", "IN_PROGRESS", "DONE"]).optional(),
   due_date: z.string().datetime({ offset: true }).nullable().optional(),
+  reminder_minutes_before: z.number().int().min(0).max(10080).nullable().optional(),
   completed: z.boolean().optional()
 });

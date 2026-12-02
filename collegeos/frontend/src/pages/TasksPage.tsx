@@ -14,7 +14,8 @@ import {
   Calendar as CalendarIcon, 
   CheckCircle,
   X,
-  ChevronDown
+  ChevronDown,
+  Bell
 } from "lucide-react";
 
 interface TaskList {
@@ -75,11 +76,84 @@ export function TasksPage() {
   const [newTaskDesc, setNewTaskDesc] = useState("");
   const [newTaskPriority, setNewTaskPriority] = useState<"LOW" | "MEDIUM" | "HIGH">("MEDIUM");
   const [newTaskDueDate, setNewTaskDueDate] = useState("");
+  const [newTaskDueTime, setNewTaskDueTime] = useState("09:00");
+  const [newTaskReminder, setNewTaskReminder] = useState(60);
   const [newTaskStatus, setNewTaskStatus] = useState<"TODO" | "IN_PROGRESS" | "DONE">("TODO");
   const [newTaskTargetListId, setNewTaskTargetListId] = useState("");
   const [newTaskSubjectId, setNewTaskSubjectId] = useState("");
 
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [editDueDate, setEditDueDate] = useState("");
+  const [editDueTime, setEditDueTime] = useState("09:00");
+  const [editReminder, setEditReminder] = useState<number | null>(60);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [notificationBusy, setNotificationBusy] = useState(false);
+  const [notificationMessage, setNotificationMessage] = useState("");
+
+  useEffect(() => {
+    if (!("Notification" in window) || !("serviceWorker" in navigator)) return;
+    void (async () => {
+      if (Notification.permission !== "granted") return;
+      const registration = await navigator.serviceWorker.ready;
+      setNotificationsEnabled(Boolean(await registration.pushManager.getSubscription()));
+    })().catch((error) => console.error("Could not read notification subscription:", error));
+  }, []);
+
+  function openTaskEditor(task: Task) {
+    setEditingTask(task);
+    const dueDate = task.due_date ? new Date(task.due_date) : null;
+    setEditDueDate(dueDate ? `${dueDate.getFullYear()}-${String(dueDate.getMonth() + 1).padStart(2, "0")}-${String(dueDate.getDate()).padStart(2, "0")}` : "");
+    setEditDueTime(dueDate ? `${String(dueDate.getHours()).padStart(2, "0")}:${String(dueDate.getMinutes()).padStart(2, "0")}` : "09:00");
+    setEditReminder(task.reminder_minutes_before);
+  }
+
+  function toDueDate(date: string, time: string) {
+    return date ? new Date(`${date}T${time || "09:00"}`).toISOString() : null;
+  }
+
+  function decodeVapidKey(value: string) {
+    const padding = "=".repeat((4 - (value.length % 4)) % 4);
+    const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(window.atob(base64), (character) => character.charCodeAt(0));
+  }
+
+  async function toggleNotifications() {
+    setNotificationBusy(true);
+    setNotificationMessage("");
+    try {
+      const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+      if (permission !== "granted") {
+        setNotificationMessage(permission === "denied"
+          ? "Notifications are blocked for CollegeOS. Allow them in Android app or browser settings."
+          : "Allow notifications to receive task reminders.");
+        return;
+      }
+
+      const registration = await navigator.serviceWorker.ready;
+      const existingSubscription = await registration.pushManager.getSubscription();
+      if (notificationsEnabled && existingSubscription) {
+        await apiClient.delete("/notifications/subscriptions", { data: { endpoint: existingSubscription.endpoint } });
+        await existingSubscription.unsubscribe();
+        setNotificationsEnabled(false);
+        setNotificationMessage("Task reminders are turned off on this device.");
+        return;
+      }
+
+      const { data } = await apiClient.get<{ publicKey: string }>("/notifications/vapid-public-key");
+      const subscription = existingSubscription || await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeVapidKey(data.publicKey)
+      });
+      await apiClient.post("/notifications/subscriptions", subscription.toJSON());
+      setNotificationsEnabled(true);
+      setNotificationMessage("Reminders are enabled on this device.");
+    } catch (error: any) {
+      console.error("Could not update task reminder notifications:", error);
+      setNotificationMessage(error.response?.data?.message || "Could not enable notifications. Check your connection and try again.");
+    } finally {
+      setNotificationBusy(false);
+    }
+  }
 
   // Load lists, subjects, semesters once
   useEffect(() => {
@@ -198,7 +272,8 @@ export function TasksPage() {
       description: newTaskDesc.trim() || undefined,
       priority: newTaskPriority,
       status: newTaskStatus,
-      due_date: newTaskDueDate ? new Date(newTaskDueDate).toISOString() : null
+      due_date: toDueDate(newTaskDueDate, newTaskDueTime),
+      reminder_minutes_before: newTaskDueDate ? newTaskReminder : null
     };
 
     // 1. Optimistically add to list
@@ -211,7 +286,8 @@ export function TasksPage() {
       description: newTaskDesc.trim() || null,
       priority: newTaskPriority,
       status: newTaskStatus,
-      due_date: newTaskDueDate ? new Date(newTaskDueDate).toISOString() : null,
+      due_date: toDueDate(newTaskDueDate, newTaskDueTime),
+      reminder_minutes_before: newTaskDueDate ? newTaskReminder : null,
       completed: false,
       completed_at: null
     };
@@ -223,6 +299,8 @@ export function TasksPage() {
     setNewTaskDesc("");
     setNewTaskPriority("MEDIUM");
     setNewTaskDueDate("");
+    setNewTaskDueTime("09:00");
+    setNewTaskReminder(60);
     setNewTaskStatus("TODO");
     setNewTaskSubjectId("");
 
@@ -241,20 +319,24 @@ export function TasksPage() {
     if (!editingTask || !editingTask.title.trim()) return;
 
     const snapshot = editingTask;
-    // Optimistically update
-    updateTaskOptimistic(editingTask.id, editingTask);
+    const payload = {
+      list_id: editingTask.list_id,
+      subject_id: editingTask.subject_id,
+      title: editingTask.title,
+      description: editingTask.description,
+      priority: editingTask.priority,
+      status: editingTask.status,
+      due_date: toDueDate(editDueDate, editDueTime),
+      reminder_minutes_before: editDueDate ? editReminder : null
+    };
+    updateTaskOptimistic(editingTask.id, {
+      ...editingTask,
+      due_date: payload.due_date,
+      reminder_minutes_before: payload.reminder_minutes_before
+    });
     setEditingTask(null);
 
     try {
-      const payload = {
-        list_id: editingTask.list_id,
-        subject_id: editingTask.subject_id,
-        title: editingTask.title,
-        description: editingTask.description,
-        priority: editingTask.priority,
-        status: editingTask.status,
-        due_date: editingTask.due_date ? new Date(editingTask.due_date).toISOString() : null
-      };
       await apiClient.put(`/tasks/${editingTask.id}`, payload);
     } catch (err) {
       console.error("Error updating task:", err);
@@ -417,6 +499,24 @@ export function TasksPage() {
       {/* Main Grid Content */}
       <div className="flex-1 flex flex-col gap-4">
 
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-500/20 bg-sky-500/5 px-4 py-3">
+          <div className="flex items-start gap-3">
+            <Bell size={18} className="mt-0.5 text-sky-400" />
+            <div>
+              <p className="text-sm font-medium text-zinc-100">Task reminders on this device</p>
+              <p className="text-xs text-zinc-400">{notificationMessage || (notificationsEnabled ? "Notifications are enabled." : "Enable Android notifications to be reminded even when CollegeOS is closed.")}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void toggleNotifications()}
+            disabled={notificationBusy || !("Notification" in window) || !("serviceWorker" in navigator)}
+            className="rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {notificationBusy ? "Please wait…" : notificationsEnabled ? "Turn off" : "Enable reminders"}
+          </button>
+        </div>
+
         {/* Search, Filter, and Sort Toolbar */}
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900/20 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1">
@@ -498,7 +598,7 @@ export function TasksPage() {
                       {task.completed && <CheckCircle size={12} className="text-zinc-950 stroke-[3]" />}
                     </button>
 
-                    <div className="flex-1 min-w-0" onClick={() => setEditingTask(task)}>
+                    <div className="flex-1 min-w-0" onClick={() => openTaskEditor(task)}>
                       <h3 className={`font-medium text-sm text-zinc-50 truncate cursor-pointer ${task.completed ? "line-through text-zinc-500" : ""}`}>
                         {task.title}
                       </h3>
@@ -555,7 +655,7 @@ export function TasksPage() {
       {/* MODAL: ADD TASK */}
       {isAddingTask && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl space-y-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold text-zinc-50">Create New Task</h3>
               <button onClick={() => setIsAddingTask(false)} className="text-zinc-400 hover:text-zinc-200">
@@ -644,12 +744,18 @@ export function TasksPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Due Date</label>
-                <input
-                  type="date"
-                  value={newTaskDueDate}
-                  onChange={(e) => setNewTaskDueDate(e.target.value)}
-                  className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
-                />
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  <input type="date" value={newTaskDueDate} onChange={(e) => setNewTaskDueDate(e.target.value)} className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500" />
+                  <input type="time" value={newTaskDueTime} onChange={(e) => setNewTaskDueTime(e.target.value)} disabled={!newTaskDueDate} className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500 disabled:opacity-50" />
+                </div>
+                <label className="mt-3 block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Reminder</label>
+                <select value={newTaskReminder} onChange={(e) => setNewTaskReminder(Number(e.target.value))} disabled={!newTaskDueDate} className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500 disabled:opacity-50">
+                  <option value={0}>At due time</option>
+                  <option value={10}>10 minutes before</option>
+                  <option value={60}>1 hour before</option>
+                  <option value={1440}>1 day before</option>
+                  <option value={10080}>1 week before</option>
+                </select>
               </div>
 
               <button
@@ -666,7 +772,7 @@ export function TasksPage() {
       {/* MODAL: EDIT TASK */}
       {editingTask && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl space-y-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold text-zinc-50">Edit Task</h3>
               <button onClick={() => setEditingTask(null)} className="text-zinc-400 hover:text-zinc-200">
@@ -755,12 +861,19 @@ export function TasksPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Due Date</label>
-                <input
-                  type="date"
-                  value={editingTask.due_date ? editingTask.due_date.split("T")[0] : ""}
-                  onChange={(e) => setEditingTask({ ...editingTask, due_date: e.target.value || null })}
-                  className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500"
-                />
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  <input type="date" value={editDueDate} onChange={(e) => setEditDueDate(e.target.value)} className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500" />
+                  <input type="time" value={editDueTime} onChange={(e) => setEditDueTime(e.target.value)} disabled={!editDueDate} className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500 disabled:opacity-50" />
+                </div>
+                <label className="mt-3 block text-xs font-semibold text-zinc-400 uppercase tracking-wider">Reminder</label>
+                <select value={editReminder ?? "none"} onChange={(e) => setEditReminder(e.target.value === "none" ? null : Number(e.target.value))} disabled={!editDueDate} className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-50 outline-none focus:border-sky-500 disabled:opacity-50">
+                  <option value="none">No reminder</option>
+                  <option value={0}>At due time</option>
+                  <option value={10}>10 minutes before</option>
+                  <option value={60}>1 hour before</option>
+                  <option value={1440}>1 day before</option>
+                  <option value={10080}>1 week before</option>
+                </select>
               </div>
 
               <div className="flex gap-3">

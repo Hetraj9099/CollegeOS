@@ -15,6 +15,7 @@ export interface Task {
   priority: "LOW" | "MEDIUM" | "HIGH";
   status: "TODO" | "IN_PROGRESS" | "DONE";
   due_date: Date | null;
+  reminder_minutes_before: number | null;
   completed: boolean;
   completed_at: Date | null;
   created_at: Date;
@@ -34,6 +35,7 @@ export interface CreateTaskPayload {
   priority: "LOW" | "MEDIUM" | "HIGH";
   status: "TODO" | "IN_PROGRESS" | "DONE";
   due_date?: string | null;
+  reminder_minutes_before?: number | null;
 }
 
 export interface UpdateTaskPayload {
@@ -44,5 +46,6 @@ export interface UpdateTaskPayload {
   priority?: "LOW" | "MEDIUM" | "HIGH";
   status?: "TODO" | "IN_PROGRESS" | "DONE";
   due_date?: string | null;
+  reminder_minutes_before?: number | null;
   completed?: boolean;
 }

@@ -10,6 +10,7 @@ import { studyRoutes } from "../modules/study/routes.js";
 import { analyticsRoutes } from "../modules/analytics/routes.js";
 import { cgpaRoutes } from "../modules/cgpa/routes.js";
 import { sseRoutes } from "./sse.js";
+import { notificationsRoutes } from "../modules/notifications/routes.js";
 import { authMiddleware } from "../middleware/auth.js";
 
 export const apiRouter = Router();
@@ -17,6 +18,7 @@ export const apiRouter = Router();
 apiRouter.use("/auth", authRoutes);
 apiRouter.use(authMiddleware);
 apiRouter.use("/events", sseRoutes);
+apiRouter.use("/notifications", notificationsRoutes);
 apiRouter.use("/semesters", semestersRoutes);
 apiRouter.use("/subjects", subjectsRoutes);
 apiRouter.use("/grades", gradesRoutes);

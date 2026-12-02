@@ -96,8 +96,8 @@ export class TasksRepository {
 
     const result = await db.query<Task>(
       `
-      INSERT INTO tasks (list_id, subject_id, title, description, priority, status, due_date, completed, completed_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      INSERT INTO tasks (list_id, subject_id, title, description, priority, status, due_date, completed, completed_at, reminder_minutes_before)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
       RETURNING *
       `,
       [
@@ -109,7 +109,8 @@ export class TasksRepository {
         payload.status,
         payload.due_date ? new Date(payload.due_date) : null,
         completed,
-        completedAt
+        completedAt,
+        payload.due_date ? payload.reminder_minutes_before ?? null : null
       ]
     );
     return result.rows[0];
@@ -146,6 +147,12 @@ export class TasksRepository {
     const description = payload.description === null ? null : (payload.description ?? current.description);
     const priority = payload.priority ?? current.priority;
     const dueDate = payload.due_date === null ? null : (payload.due_date ? new Date(payload.due_date) : current.due_date);
+    const reminderMinutesBefore = dueDate
+      ? (payload.reminder_minutes_before === undefined ? current.reminder_minutes_before : payload.reminder_minutes_before)
+      : null;
+    const reminderChanged = (dueDate?.getTime() ?? null) !== (current.due_date ? new Date(current.due_date).getTime() : null)
+      || reminderMinutesBefore !== current.reminder_minutes_before
+      || (current.completed && !updatedCompleted);
 
     const result = await db.query<Task>(
       `
@@ -160,8 +167,10 @@ export class TasksRepository {
         due_date = $7,
         completed = $8,
         completed_at = $9,
+        reminder_minutes_before = $10,
+        reminder_sent_at = CASE WHEN $11 THEN NULL ELSE reminder_sent_at END,
         updated_at = NOW()
-      WHERE id = $10
+      WHERE id = $12
       RETURNING *
       `,
       [
@@ -174,6 +183,8 @@ export class TasksRepository {
         dueDate,
         updatedCompleted,
         completedAt,
+        reminderMinutesBefore,
+        reminderChanged,
         id
       ]
     );
