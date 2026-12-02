@@ -756,7 +756,6 @@ export function TasksPage() {
                   <option value={1440}>1 day before</option>
                   <option value={10080}>1 week before</option>
                 </select>
-                {!newTaskDueDate && <p className="mt-1.5 text-xs text-zinc-500">Select a due date above to enable reminders.</p>}
               </div>
 
               <button
@@ -875,7 +874,6 @@ export function TasksPage() {
                   <option value={1440}>1 day before</option>
                   <option value={10080}>1 week before</option>
                 </select>
-                {!editDueDate && <p className="mt-1.5 text-xs text-zinc-500">Select a due date above to enable reminders.</p>}
               </div>
 
               <div className="flex gap-3">

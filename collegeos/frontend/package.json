@@ -4,10 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --config vite.config.ts",
-    "build": "tsc -b && vite build --config vite.config.ts",
+    "dev": "vite",
+    "build": "tsc -b && vite build",
     "lint": "tsc --noEmit",
-    "preview": "vite preview --config vite.config.ts",
+    "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
