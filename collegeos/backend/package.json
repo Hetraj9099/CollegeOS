@@ -8,8 +8,6 @@
     "build": "tsc -p tsconfig.json",
     "db:migrate": "tsx src/database/runMigrations.ts",
     "db:seed": "tsx src/database/seed.ts",
-    "notifications:generate-vapid": "tsx src/scripts/generateVapidKeys.ts",
-    "notifications:deliver-reminders": "tsx src/scripts/deliverTaskReminders.ts",
     "lint": "tsc --noEmit",
     "start": "node dist/server.js",
     "test": "node --import tsx --test src/**/*.test.ts",
@@ -31,12 +29,10 @@
     "jsonwebtoken": "^9.0.2",
     "pg": "^8.13.1",
     "typescript": "^5.6.3",
-    "web-push": "^4.0.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/supertest": "^6.0.3",
-    "@types/web-push": "^3.6.4",
     "supertest": "^7.1.1",
     "tsx": "^4.19.2"
   }

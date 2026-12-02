@@ -9,9 +9,6 @@ const envSchema = z.object({
   JWT_SECRET: z.string().default("development-secret"),
   JWT_EXPIRES_IN: z.string().default("7d"),
   CLIENT_URL: z.string().default("http://localhost:5173"),
-  VAPID_PUBLIC_KEY: z.string().optional(),
-  VAPID_PRIVATE_KEY: z.string().optional(),
-  VAPID_SUBJECT: z.string().optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development")
 });
 

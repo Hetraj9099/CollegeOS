@@ -31,7 +31,6 @@ export interface Task {
   priority: "LOW" | "MEDIUM" | "HIGH";
   status: "TODO" | "IN_PROGRESS" | "DONE";
   due_date: string | null;
-  reminder_minutes_before: number | null;
   completed: boolean;
   completed_at: string | null;
 }
